@@ -183,6 +183,90 @@ async def api_stats():
         ).fetchone()[0]
     return {"total": total, "pass": passes, "fail": fails, "today": today}
 
+@app.get("/api/chamber_progress")
+async def api_chamber_progress(chamber_id: str):
+    """Per-station/part inspection progress for a chamber — today only."""
+    with get_conn() as conn:
+        # Counts + fail counts per station+part today
+        rows = conn.execute(
+            """SELECT station, part,
+                      COUNT(*) as count,
+                      SUM(CASE WHEN overall_status='FAIL' THEN 1 ELSE 0 END) as fail_count,
+                      MAX(timestamp) as last_time
+               FROM inspections
+               WHERE chamber_id=? AND date(timestamp)=date('now','localtime')
+               GROUP BY station, part""",
+            (chamber_id,)
+        ).fetchall()
+
+        # Latest status per station+part today (correlated subquery)
+        status_rows = conn.execute(
+            """SELECT station, part, overall_status
+               FROM inspections
+               WHERE chamber_id=? AND date(timestamp)=date('now','localtime')
+                 AND timestamp = (
+                   SELECT MAX(i2.timestamp) FROM inspections i2
+                   WHERE i2.chamber_id = inspections.chamber_id
+                     AND i2.station    = inspections.station
+                     AND i2.part       = inspections.part
+                     AND date(i2.timestamp)=date('now','localtime')
+                 )""",
+            (chamber_id,)
+        ).fetchall()
+
+    done_today  = {(r["station"], r["part"]): dict(r) for r in rows}
+    last_status = {(r["station"], r["part"]): r["overall_status"] for r in status_rows}
+
+    stations_result = {}
+    total_parts = 0
+    total_done  = 0
+
+    for station, config in STATION_CONFIG.items():
+        parts        = config["parts"]
+        station_done = 0
+        parts_result = {}
+
+        for part in parts:
+            total_parts += 1
+            d  = done_today.get((station, part))
+            ls = last_status.get((station, part))
+
+            if d:
+                station_done += 1
+                total_done   += 1
+                t = d["last_time"]
+                parts_result[part] = {
+                    "count":       d["count"],
+                    "done":        True,
+                    "last_status": ls,
+                    "last_time":   t[11:16] if t else None,   # HH:MM
+                    "fail_count":  d["fail_count"],
+                }
+            else:
+                parts_result[part] = {
+                    "count": 0, "done": False,
+                    "last_status": None, "last_time": None, "fail_count": 0,
+                }
+
+        stations_result[station] = {
+            "total":  len(parts),
+            "done":   station_done,
+            "pct":    round(station_done / len(parts) * 100, 1) if parts else 0.0,
+            "parts":  parts_result,
+        }
+
+    return {
+        "chamber_id": chamber_id,
+        "date":       datetime.now().date().isoformat(),
+        "overall": {
+            "total": total_parts,
+            "done":  total_done,
+            "pct":   round(total_done / total_parts * 100, 1) if total_parts else 0.0,
+        },
+        "stations": stations_result,
+    }
+
+
 @app.post("/inspect")
 async def inspect(
     file:       UploadFile = File(...),
@@ -479,6 +563,40 @@ select:disabled{background-color:var(--bg);color:#9ca3af;cursor:not-allowed}
 .no-detect{text-align:center;padding:28px;background:var(--green-l);border-radius:10px;color:var(--green);font-weight:700;font-size:15px}
 
 .result-actions{display:flex;gap:10px;margin-top:22px;padding-top:18px;border-top:2px solid var(--bg);flex-wrap:wrap}
+
+/* ─── Chamber Progress Dashboard ──────────────────────── */
+.prog-overall-bar{height:12px;background:#e2e8f0;border-radius:6px;overflow:hidden;margin-top:6px}
+.prog-overall-fill{height:100%;border-radius:6px;transition:width .6s ease}
+.station-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:18px}
+@media(max-width:680px){.station-grid{grid-template-columns:1fr}}
+.station-col{background:var(--bg);border-radius:12px;padding:16px;border:2px solid transparent;transition:border-color .3s}
+.station-col.current{border-color:var(--blue);background:var(--blue-l)}
+.station-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
+.station-head-name{font-size:13px;font-weight:700;color:var(--text)}
+.station-head-count{font-size:12px;font-weight:700;color:var(--gray)}
+.station-prog-bar{height:7px;background:#d1d5db;border-radius:4px;overflow:hidden;margin-bottom:12px}
+.station-prog-fill{height:100%;border-radius:4px;transition:width .6s ease}
+.fill-green{background:var(--green)}
+.fill-blue{background:var(--blue)}
+.fill-amber{background:#f59e0b}
+.fill-gray{background:#9ca3af}
+.part-row{display:flex;align-items:center;gap:7px;padding:6px 0;border-bottom:1px solid #e2e8f0}
+.part-row:last-child{border-bottom:none}
+.part-row.current-part{background:#dbeafe;border-radius:7px;padding:6px 7px;margin:0 -7px}
+.part-dot{width:9px;height:9px;border-radius:50%;flex-shrink:0}
+.dot-pass{background:var(--green)}
+.dot-fail{background:var(--red)}
+.dot-pending{background:#d1d5db}
+.part-name-txt{font-size:12px;font-weight:600;color:var(--text);flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.part-status-badge{font-size:10px;font-weight:700;padding:2px 7px;border-radius:10px;flex-shrink:0}
+.psb-pass{background:#d1fae5;color:#065f46}
+.psb-fail{background:#fee2e2;color:#991b1b}
+.psb-pending{background:#f3f4f6;color:#6b7280}
+.part-time-txt{font-size:10px;color:#9ca3af;flex-shrink:0}
+.part-count-txt{font-size:10px;color:#9ca3af;flex-shrink:0}
+.live-indicator{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:#64748b}
+.live-dot{width:7px;height:7px;border-radius:50%;background:#22c55e;animation:livepulse 2s infinite}
+@keyframes livepulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.5;transform:scale(.85)}}
 </style>
 </head>
 <body>
@@ -519,6 +637,33 @@ select:disabled{background-color:var(--bg);color:#9ca3af;cursor:not-allowed}
     <div style="text-align:right;margin-top:6px">
       <button class="btn btn-primary btn-lg" id="nextBtn" disabled onclick="goStep2()">Next → Capture</button>
     </div>
+  </div>
+
+  <!-- Chamber Progress Dashboard (shown when chamber is selected) -->
+  <div class="card" id="progressCard" style="display:none;padding:22px 26px">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:8px">
+      <div style="display:flex;align-items:center;gap:10px">
+        <span class="live-indicator"><span class="live-dot"></span>Live</span>
+        <span style="font-size:15px;font-weight:700;color:var(--text)">
+          Today's Progress &nbsp;—&nbsp; <span id="pChamberLabel" style="color:var(--blue)"></span>
+        </span>
+      </div>
+      <span style="font-size:11px;color:var(--gray)" id="pUpdated"></span>
+    </div>
+
+    <!-- Overall bar -->
+    <div>
+      <div style="display:flex;justify-content:space-between;margin-bottom:5px">
+        <span style="font-size:11px;font-weight:700;color:var(--gray);text-transform:uppercase;letter-spacing:.05em">Overall</span>
+        <span style="font-size:13px;font-weight:700;color:var(--text)" id="pOverallLabel">—</span>
+      </div>
+      <div class="prog-overall-bar">
+        <div class="prog-overall-fill fill-blue" id="pOverallFill" style="width:0%"></div>
+      </div>
+    </div>
+
+    <!-- Per-station columns -->
+    <div class="station-grid" id="stationCols"></div>
   </div>
 
   <!-- STEP 2 -->
@@ -614,6 +759,7 @@ select:disabled{background-color:var(--bg);color:#9ca3af;cursor:not-allowed}
 // ─── State ────────────────────────────────────────────────────────────────────
 let cfg = {}, sel = {chamber:'',station:'',part:''};
 let capturedFile = null, activeStream = null, inputMode = 'camera';
+let _progTimer = null;
 
 // ─── Init ─────────────────────────────────────────────────────────────────────
 async function init() {
@@ -637,6 +783,7 @@ async function init() {
     ss.disabled = !cs.value;
     if (!cs.value) { ss.value=''; resetPart(); }
     checkNext();
+    startProgressDash();
   };
   ss.onchange = () => {
     sel.station = ss.value; resetPart();
@@ -649,9 +796,11 @@ async function init() {
       ps.disabled = false;
     }
     checkNext();
+    if (sel.chamber) fetchProgress(sel.chamber);
   };
   document.getElementById('partSel').onchange = function() {
     sel.part = this.value; checkNext();
+    if (sel.chamber) fetchProgress(sel.chamber);
   };
 }
 
@@ -679,6 +828,8 @@ function setStep(n) {
 }
 
 function goStep2() {
+  // Pause auto-refresh while on capture screen
+  if (_progTimer) { clearInterval(_progTimer); _progTimer = null; }
   setStep(2);
   document.getElementById('infoBar').innerHTML =
     `<div class="info-item"><strong>Chamber:</strong> ${sel.chamber}</div>
@@ -693,6 +844,7 @@ function goStep1() {
   document.getElementById('prevWrap').style.display = 'none';
   document.getElementById('runBtn').disabled = true;
   setStep(1);
+  startProgressDash();
 }
 
 function newInspection() {
@@ -701,6 +853,7 @@ function newInspection() {
   document.getElementById('runBtn').disabled = true;
   document.getElementById('prevImg').src = '';
   setStep(1);
+  startProgressDash();
 }
 
 // ─── Camera ───────────────────────────────────────────────────────────────────
@@ -839,6 +992,9 @@ async function runInspection() {
 
 function showResults(d) {
   setStep(3);
+  // Immediately refresh progress so the completed inspection shows in the dashboard
+  // when the user goes back to step 1
+  if (sel.chamber) fetchProgress(sel.chamber);
   const isPass = d.overall_status === 'PASS';
 
   const badge = document.getElementById('statusBadge');
@@ -875,6 +1031,79 @@ function showResults(d) {
     html += '</tbody></table>';
     dc.innerHTML = html;
   }
+}
+
+// ─── Chamber Progress Dashboard ───────────────────────────────────────────────
+function startProgressDash() {
+  const ch = sel.chamber;
+  const card = document.getElementById('progressCard');
+  if (!ch) {
+    card.style.display = 'none';
+    if (_progTimer) { clearInterval(_progTimer); _progTimer = null; }
+    return;
+  }
+  card.style.display = 'block';
+  document.getElementById('pChamberLabel').textContent = ch;
+  fetchProgress(ch);
+  if (_progTimer) clearInterval(_progTimer);
+  _progTimer = setInterval(() => fetchProgress(ch), 5000);
+}
+
+async function fetchProgress(ch) {
+  try {
+    const data = await fetch('/api/chamber_progress?chamber_id=' + encodeURIComponent(ch)).then(r => r.json());
+    renderProgress(data);
+  } catch(e) { /* silent — network may not be up */ }
+}
+
+function renderProgress(data) {
+  const o = data.overall;
+  document.getElementById('pOverallLabel').textContent =
+    `${o.done} / ${o.total} parts inspected today  (${o.pct}%)`;
+
+  const fill = document.getElementById('pOverallFill');
+  fill.style.width = o.pct + '%';
+  fill.className = 'prog-overall-fill ' +
+    (o.pct >= 100 ? 'fill-green' : o.pct > 0 ? 'fill-blue' : 'fill-gray');
+
+  document.getElementById('pUpdated').textContent =
+    'Updated ' + new Date().toLocaleTimeString([], {hour:'2-digit', minute:'2-digit', second:'2-digit'});
+
+  const cols = document.getElementById('stationCols');
+  cols.innerHTML = Object.entries(data.stations).map(([stName, st]) => {
+    const isCurStation = (stName === sel.station);
+    const fillCls = st.pct >= 100 ? 'fill-green' : st.pct > 0 ? 'fill-blue' : 'fill-gray';
+
+    const partsHtml = Object.entries(st.parts).map(([pName, p]) => {
+      const isCurPart = isCurStation && (pName === sel.part);
+      const dotCls = !p.done ? 'dot-pending'
+                   : p.last_status === 'PASS' ? 'dot-pass' : 'dot-fail';
+      const badgeCls  = !p.done ? 'psb-pending'
+                      : p.last_status === 'PASS' ? 'psb-pass' : 'psb-fail';
+      const badgeTxt  = p.done ? p.last_status : 'pending';
+      const countHtml = (p.count > 1)
+        ? `<span class="part-count-txt">×${p.count}</span>` : '';
+      const timeHtml  = p.last_time
+        ? `<span class="part-time-txt">${p.last_time}</span>` : '';
+      return `<div class="part-row${isCurPart ? ' current-part' : ''}">
+        <div class="part-dot ${dotCls}"></div>
+        <span class="part-name-txt" title="${pName}">${pName}</span>
+        <span class="part-status-badge ${badgeCls}">${badgeTxt}</span>
+        ${countHtml}${timeHtml}
+      </div>`;
+    }).join('');
+
+    return `<div class="station-col${isCurStation ? ' current' : ''}">
+      <div class="station-head">
+        <span class="station-head-name">${stName}</span>
+        <span class="station-head-count">${st.done}/${st.total}</span>
+      </div>
+      <div class="station-prog-bar">
+        <div class="station-prog-fill ${fillCls}" style="width:${st.pct}%"></div>
+      </div>
+      ${partsHtml}
+    </div>`;
+  }).join('');
 }
 
 init();
