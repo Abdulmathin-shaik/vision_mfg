@@ -1,0 +1,63 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+*.egg
+*.egg-info/
+dist/
+build/
+*.spec
+
+# Virtual environments
+venv/
+env/
+.env
+.venv
+
+# Model weights (large binaries — add manually if needed)
+*.pt
+*.pth
+*.ckpt
+*.bin
+*.npz
+
+# Database (local instance)
+*.db
+*.sqlite3
+
+# Inspection results (user data)
+inspection_results/
+
+# Training datasets (user data)
+datasets/
+
+# Training logs
+training_logs/
+
+# MLflow runs
+mlruns/
+
+# Trained model artifacts
+trained_models/
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Coverage / testing
+.coverage
+htmlcov/
+.pytest_cache/
+
+# Temp
+*.tmp
+*.bak
