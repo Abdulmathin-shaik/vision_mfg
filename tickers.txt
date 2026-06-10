@@ -1,0 +1,4 @@
+NVDA
+AMD
+AVGO
+PLTR
